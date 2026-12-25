@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Thoma BLOOMS logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2F4F3E"/>
+      <stop offset="100%" stop-color="#1F372B"/>
+    </linearGradient>
+    <linearGradient id="petal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E49A8D"/>
+      <stop offset="100%" stop-color="#C46D5E"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#E8DFD3" stroke-opacity="0.26" stroke-width="4"/>
+  <!-- Botanical bloom petals -->
+  <g transform="translate(256,226)">
+    <path d="M0,-128 C34,-96 42,-42 0,-6 C-42,-42 -34,-96 0,-128 Z" fill="url(#petal)"/>
+    <path d="M0,-128 C34,-96 42,-42 0,-6 C-42,-42 -34,-96 0,-128 Z" fill="url(#petal)" transform="rotate(60)" opacity="0.92"/>
+    <path d="M0,-128 C34,-96 42,-42 0,-6 C-42,-42 -34,-96 0,-128 Z" fill="url(#petal)" transform="rotate(-60)" opacity="0.92"/>
+    <path d="M0,-110 C28,-80 34,-34 0,-2 C-34,-34 -28,-80 0,-110 Z" fill="#F2CEC6" transform="rotate(30)" opacity="0.6"/>
+    <path d="M0,-110 C28,-80 34,-34 0,-2 C-34,-34 -28,-80 0,-110 Z" fill="#F2CEC6" transform="rotate(-30)" opacity="0.6"/>
+    <!-- Warm brass flower core -->
+    <circle cx="0" cy="-2" r="24" fill="#D5A048"/>
+    <circle cx="0" cy="-2" r="12" fill="#FAF6F1" fill-opacity="0.88"/>
+    <!-- Stem and leaves -->
+    <path d="M0,22 C-2,74 -2,118 0,156" stroke="#9FC2AE" stroke-width="11" stroke-linecap="round" fill="none"/>
+    <path d="M-4,92 C-54,74 -92,86 -104,118 C-66,126 -30,114 -4,92 Z" fill="#6F9B82"/>
+    <path d="M4,112 C56,92 94,104 106,136 C68,144 32,132 4,112 Z" fill="#8AB29A"/>
+  </g>
+  <text x="256" y="438" text-anchor="middle" font-family="Georgia, serif" font-size="38" letter-spacing="8" fill="#FAF6F1">THOMA</text>
+</svg>
