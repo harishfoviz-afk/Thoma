@@ -51,7 +51,7 @@ import { renderCategoryBarsHTML, renderPnLBarsHTML, renderSplitDonutSVG } from '
 
 const app = {
   state: null,
-  activeTab: 'dashboard',
+  activeTab: 'orders',
   activeExpSub: 'entry',
   deferredInstallPrompt: null,
   waitingWorker: null,
@@ -1078,7 +1078,6 @@ function resetOrderForm() {
   document.getElementById('ordStatus').value = 'Open';
   document.getElementById('ordItemSummary').value = '';
   document.getElementById('ordAmount').value = '';
-  document.getElementById('ordEffortsCost').value = '';
   document.getElementById('ordShippingCost').value = '';
   document.getElementById('ordOrderDate').value = todayISO();
   document.getElementById('ordDeliveryDate').value = '';
@@ -1095,10 +1094,44 @@ function renderOrdersTab() {
     document.getElementById('ordOrderDate').value = todayISO();
   }
 
+  const pnl = computePnL({
+    orders: app.state.orders || [],
+    transactions: app.state.transactions || [],
+    salesBasis: 'closed'
+  });
+  const opLoss = pnl.operatingProfit < 0;
+  const cashLoss = pnl.netCashAfterCapex < 0;
+  const pnlStrip = document.getElementById('orderPnLStrip');
+  pnlStrip.innerHTML = `
+    <button class="kpi-card order-kpi-btn" data-go-pnl="true" type="button" title="View full P&amp;L statement">
+      <span class="kpi-label">Total Sales (Closed)</span>
+      <span class="kpi-value">${formatINR(pnl.revenue)}</span>
+      <span class="kpi-meta">${pnl.orderCount} order${pnl.orderCount === 1 ? '' : 's'} included</span>
+    </button>
+    <button class="kpi-card order-kpi-btn" data-go-pnl="true" type="button" title="View full P&amp;L statement">
+      <span class="kpi-label">Operating Costs</span>
+      <span class="kpi-value">${formatINR(pnl.totalOperatingCosts)}</span>
+      <span class="kpi-meta">Raw + Prep + Shipping</span>
+    </button>
+    <button class="kpi-card order-kpi-btn" data-go-pnl="true" type="button" title="View full P&amp;L statement">
+      <span class="kpi-label">Operating Profit / (Loss)</span>
+      <span class="kpi-value ${opLoss ? 'negative' : ''}">${formatINR(pnl.operatingProfit)}</span>
+      <span class="kpi-meta">${pnl.revenue > 0 ? `${formatPercent(pnl.operatingMarginPct)} net margin` : 'Before CapEx'}</span>
+    </button>
+    <button class="kpi-card order-kpi-btn" data-go-pnl="true" type="button" title="View full P&amp;L statement">
+      <span class="kpi-label">Cash Flow after CapEx</span>
+      <span class="kpi-value ${cashLoss ? 'negative' : ''}">${formatINR(pnl.netCashAfterCapex)}</span>
+      <span class="kpi-meta">CapEx outflow: ${formatINR(pnl.capexOutflow)}</span>
+    </button>
+  `;
+  pnlStrip.querySelectorAll('[data-go-pnl]').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab('pnl'));
+  });
+
   const stats = computeOrderStats(app.state.orders);
   const kpiStrip = document.getElementById('orderKpiStrip');
   kpiStrip.innerHTML = `
-    <button class="kpi-card hero order-kpi-btn" data-ord-kpi="all" type="button">
+    <button class="kpi-card order-kpi-btn" data-ord-kpi="all" type="button">
       <span class="kpi-label">Total Orders</span>
       <span class="kpi-value">${stats.total}</span>
       <span class="kpi-meta">${stats.totalValue > 0 ? `${formatINR(stats.totalValue)} logged value` : 'All tracked orders'}</span>
@@ -1115,11 +1148,10 @@ function renderOrdersTab() {
     </button>
     <button class="kpi-card order-kpi-btn" data-ord-kpi="Closed" type="button">
       <span class="kpi-label">Closed</span>
-      <span class="kpi-value" style="color:var(--sage);">${stats.closed}</span>
+      <span class="kpi-value" style="color:#3E5944;">${stats.closed}</span>
       <span class="kpi-meta">${stats.openValue > 0 ? `${formatINR(stats.openValue)} still active` : 'Completed orders'}</span>
     </button>
   `;
-
   kpiStrip.querySelectorAll('[data-ord-kpi]').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.getElementById('orderFilterStatus').value = btn.dataset.ordKpi;
@@ -1198,8 +1230,8 @@ function renderOrdersTable() {
                   <div>${escapeHtml(o.itemSummary || '—')}</div>
                   <div class="meta-note">${Number(o.amount) > 0 ? `<strong>${formatINR(o.amount)}</strong>` : 'Amount not set'}</div>
                   ${
-                    Number(o.effortsCost) > 0 || Number(o.shippingCost) > 0
-                      ? `<div class="meta-note">Efforts ${formatINR(o.effortsCost || 0)} · Ship ${formatINR(o.shippingCost || 0)}</div>`
+                    Number(o.shippingCost) > 0
+                      ? `<div class="meta-note">Shipping: ${formatINR(o.shippingCost)}</div>`
                       : ''
                   }
                 </td>
@@ -1256,7 +1288,6 @@ function startEditOrder(recordId) {
   document.getElementById('ordStatus').value = order.status;
   document.getElementById('ordItemSummary').value = order.itemSummary || '';
   document.getElementById('ordAmount').value = Number(order.amount) > 0 ? order.amount : '';
-  document.getElementById('ordEffortsCost').value = Number(order.effortsCost) > 0 ? order.effortsCost : '';
   document.getElementById('ordShippingCost').value = Number(order.shippingCost) > 0 ? order.shippingCost : '';
   document.getElementById('ordOrderDate').value = order.orderDate || todayISO();
   document.getElementById('ordDeliveryDate').value = order.deliveryDate || '';
@@ -1277,7 +1308,6 @@ function handleOrderSubmit(e) {
   const status = document.getElementById('ordStatus').value || 'Open';
   const itemSummary = document.getElementById('ordItemSummary').value.trim();
   const amount = Math.max(0, toNumber(document.getElementById('ordAmount').value, 0));
-  const effortsCost = Math.max(0, toNumber(document.getElementById('ordEffortsCost').value, 0));
   const shippingCost = Math.max(0, toNumber(document.getElementById('ordShippingCost').value, 0));
   const orderDate = document.getElementById('ordOrderDate').value || todayISO();
   const deliveryDate = document.getElementById('ordDeliveryDate').value || '';
@@ -1306,7 +1336,6 @@ function handleOrderSubmit(e) {
         status,
         itemSummary,
         amount,
-        effortsCost,
         shippingCost,
         orderDate,
         deliveryDate,
@@ -1325,7 +1354,7 @@ function handleOrderSubmit(e) {
       status,
       itemSummary,
       amount,
-      effortsCost,
+      effortsCost: 0,
       shippingCost,
       orderDate,
       deliveryDate,
@@ -1438,7 +1467,7 @@ function renderPnLTab() {
     <div class="kpi-card">
       <span class="kpi-label">Total Operating Costs</span>
       <span class="kpi-value">${formatINR(pnl.totalOperatingCosts)}</span>
-      <span class="kpi-meta">Raw + Efforts + Shipping</span>
+      <span class="kpi-meta">Raw + Prep + Shipping</span>
     </div>
     <div class="kpi-card">
       <span class="kpi-label">Operating Profit / (Loss)</span>
@@ -2115,6 +2144,7 @@ function wireEvents() {
   });
 
   // Orders tab actions
+  document.getElementById('btnOrdersGoPnL').addEventListener('click', () => switchTab('pnl'));
   document.getElementById('orderForm').addEventListener('submit', handleOrderSubmit);
   document.getElementById('btnCancelEditOrder').addEventListener('click', resetOrderForm);
   document.getElementById('btnResetOrderForm').addEventListener('click', resetOrderForm);
@@ -2248,6 +2278,7 @@ async function init() {
   populateExpenseDropdowns();
   resetExpenseForm();
   renderDashboard();
+  renderOrdersTab();
 
   // Reconnect Cloud Sync silently only if user previously opted in & online
   app.cloudSync.initIfEnabled();

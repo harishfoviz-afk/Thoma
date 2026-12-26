@@ -1091,6 +1091,98 @@ td.num {
   text-decoration: underline;
 }
 
+/* Unified P&L Snapshot Box on Orders Tab — Light Botanical Mist */
+.pnl-snapshot-box {
+  background: linear-gradient(155deg, #EDF2EC 0%, #E3EBE3 100%);
+  border: 1.5px solid #C3D0C4;
+  border-radius: var(--radius-lg);
+  padding: 16px 18px 18px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-sm);
+}
+
+.pnl-snapshot-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.pnl-snapshot-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #314435;
+}
+
+.pnl-snapshot-link {
+  border: 1px solid #B5C6B7;
+  background: #FFFFFF;
+  color: #2A3D2E;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.pnl-snapshot-link:hover {
+  background: #F4F7F4;
+  border-color: #7E9681;
+}
+
+.pnl-snapshot-grid {
+  margin-bottom: 0;
+}
+
+.pnl-snapshot-grid .kpi-card {
+  background: #FFFFFF;
+  border: 1px solid #CFDACE;
+  color: var(--text);
+  box-shadow: 0 1px 4px rgba(34, 52, 37, 0.05);
+}
+
+.pnl-snapshot-grid .kpi-card:hover {
+  border-color: #7E9681;
+  background: #FCFDFC;
+}
+
+.pnl-snapshot-grid .kpi-label {
+  color: #4B604F;
+}
+
+.pnl-snapshot-grid .kpi-meta {
+  color: #6B786D;
+}
+
+.pnl-snapshot-grid .kpi-value.negative {
+  color: var(--crimson);
+}
+
+.orders-status-head {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-soft);
+  margin: 2px 2px 8px;
+}
+
+.order-status-grid .kpi-card {
+  background: var(--linen);
+  border: 1px solid var(--linen-deep);
+}
+
+.order-status-grid .kpi-card:hover {
+  background: var(--surface);
+  border-color: var(--peony);
+}
+
 /* P&L Statement Table */
 .pnl-table {
   min-width: 100%;

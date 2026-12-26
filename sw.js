@@ -1,5 +1,5 @@
 /* Thoma BLOOMS — Offline-First Service Worker (cache-first app shell) */
-const CACHE_NAME = 'thoma-blooms-v1.2.4';
+const CACHE_NAME = 'thoma-blooms-v1.2.8';
 
 const APP_SHELL_ASSETS = [
   './',
