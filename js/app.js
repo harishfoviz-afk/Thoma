@@ -436,6 +436,8 @@ function renderLedger() {
 function setExpenseType(type) {
   const isCapex = type === 'capex';
   document.getElementById('expType').value = type;
+  const syncSel = document.getElementById('expCatalogSync');
+  if (syncSel) syncSel.value = isCapex ? 'capex' : 'opex';
   document.getElementById('btnTypeOpex').className = `seg-btn ${!isCapex ? 'active opex-active' : ''}`;
   document.getElementById('btnTypeCapex').className = `seg-btn ${isCapex ? 'active capex-active' : ''}`;
   document.querySelectorAll('.capex-only').forEach((el) => el.classList.toggle('hidden', !isCapex));
@@ -486,7 +488,8 @@ function updateExpensePreview() {
   const size = document.getElementById('expUnitSize').value;
   const total = document.getElementById('expTotalAmount').value;
   const unit = document.getElementById('expUnit').value || 'pcs';
-  const type = document.getElementById('expType').value;
+  const type = document.getElementById('expType').value === 'capex' ? 'capex' : 'opex';
+  const syncLabel = type === 'capex' ? 'CapEx' : 'OpEx';
 
   const u = computeExpenseUnits(qty, size, total);
   document.getElementById('expenseUnitPreview').innerHTML = `
@@ -504,9 +507,14 @@ function updateExpensePreview() {
     </div>
     <div class="preview-item">
       <small>Catalog Sync</small>
-      <strong>${type === 'opex' ? 'Auto-updates rates' : 'Asset (CapEx)'}</strong>
+      <strong>${syncLabel}</strong>
+      <button type="button" id="btnToggleCatalogSyncQuick" class="rate-link-btn" style="display:block;margin-top:2px;">Switch to ${type === 'capex' ? 'OpEx' : 'CapEx'}</button>
     </div>
   `;
+
+  document.getElementById('btnToggleCatalogSyncQuick')?.addEventListener('click', () => {
+    setExpenseType(type === 'capex' ? 'opex' : 'capex');
+  });
 }
 
 function openReceiptViewerModal(dataUrl, title = 'Receipt Photo') {
@@ -2074,6 +2082,10 @@ function wireEvents() {
   document.getElementById('expenseForm').addEventListener('submit', handleExpenseSubmit);
   document.getElementById('btnCancelEditExpense').addEventListener('click', resetExpenseForm);
   document.getElementById('btnResetExpenseForm').addEventListener('click', resetExpenseForm);
+
+  document.getElementById('expCatalogSync').addEventListener('change', (e) => {
+    setExpenseType(e.target.value === 'capex' ? 'capex' : 'opex');
+  });
 
   ['expQuantity', 'expUnitSize', 'expTotalAmount', 'expUnit'].forEach((id) => {
     const el = document.getElementById(id);
