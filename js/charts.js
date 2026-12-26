@@ -120,10 +120,10 @@ export function renderPnLBarsHTML(pnl) {
 
   const items = [
     { label: 'Sales (Revenue)', val: pnl.revenue, color: 'var(--sage)' },
-    { label: 'Raw Materials', val: pnl.rawMaterials, color: '#5E856E' },
+    { label: 'Raw Materials', val: pnl.rawMaterials, color: '#4E4D44' },
     { label: 'Preparation / Efforts', val: pnl.totalPreparation, color: 'var(--brass)' },
     { label: 'Shipping / Delivery', val: pnl.totalShipping, color: 'var(--peony)' },
-    { label: 'CapEx (below line)', val: pnl.capexOutflow, color: '#8E6B64' }
+    { label: 'CapEx (below line)', val: pnl.capexOutflow, color: '#ABA092' }
   ];
 
   return `

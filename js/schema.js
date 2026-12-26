@@ -5,7 +5,7 @@
 import { addDaysISO, createId, normalizeKey, todayISO } from './format.js';
 
 export const APP_ID = 'thoma-blooms-budget-costing';
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const UNIT_OPTIONS = [
   { value: 'pcs', label: 'pcs (pieces / stems)' },
@@ -152,6 +152,18 @@ export function migrateDatabase(raw) {
     data.schemaVersion = 3;
   }
 
+  // Migration v3 -> v4 (adds optional local receipt image metadata on transactions)
+  if (Number(data.schemaVersion) < 4) {
+    if (Array.isArray(data.transactions)) {
+      data.transactions = data.transactions.map((t) => ({
+        ...t,
+        receiptImage: typeof t?.receiptImage === 'string' ? t.receiptImage : '',
+        receiptName: typeof t?.receiptName === 'string' ? t.receiptName : ''
+      }));
+    }
+    data.schemaVersion = 4;
+  }
+
   // Normalize pools
   const pools = (Array.isArray(data.pools) ? data.pools : [])
     .filter((p) => p && typeof p === 'object')
@@ -197,6 +209,8 @@ export function migrateDatabase(raw) {
         notes: String(t.notes || ''),
         assetTag: type === 'capex' ? String(t.assetTag || '') : '',
         usefulLifeNote: type === 'capex' ? String(t.usefulLifeNote || '') : '',
+        receiptImage: typeof t.receiptImage === 'string' ? t.receiptImage : '',
+        receiptName: typeof t.receiptName === 'string' ? t.receiptName : '',
         createdAt: t.createdAt || new Date().toISOString(),
         updatedAt: t.updatedAt || t.createdAt || new Date().toISOString()
       };

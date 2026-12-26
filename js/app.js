@@ -1,6 +1,6 @@
 /**
  * Thoma BLOOMS — Main Application Controller
- * Offline-first CapEx/OpEx Budget & BOM Product Costing PWA (INR ₹)
+ * Offline-first CapEx/OpEx Budget, Orders & P&L PWA (INR ₹)
  */
 import {
   createId,
@@ -29,15 +29,14 @@ import {
   exportLedgerCSV,
   exportOrdersCSV,
   exportPnLCSV,
-  exportProductsCSV,
   getStorageDiagnostics,
   loadAppState,
   mergeStates,
   parseAndMigrateBackup,
   saveAppState
 } from './storage.js';
-import { buildCatalog, getCatalogMap, syncProductRates } from './catalog.js';
-import { computeExpenseUnits, computePoolMetrics, computeProductCosting } from './calculations.js';
+import { buildCatalog } from './catalog.js';
+import { computeExpenseUnits, computePoolMetrics } from './calculations.js';
 import {
   ORDER_STATUSES,
   computeOrderStats,
@@ -46,16 +45,19 @@ import {
   normalizePhoneForTel
 } from './orders.js';
 import { computePnL } from './pnl.js';
+import { downloadExpenseTemplateCSV, readExpenseSpreadsheet } from './excel-import.js';
+import { ALLOWED_EMAIL, CloudSyncManager } from './cloud-sync.js';
 import { renderCategoryBarsHTML, renderPnLBarsHTML, renderSplitDonutSVG } from './charts.js';
 
 const app = {
   state: null,
   activeTab: 'dashboard',
   activeExpSub: 'entry',
-  activeProductId: null,
   deferredInstallPrompt: null,
   waitingWorker: null,
-  saveTimer: null
+  saveTimer: null,
+  pendingImportRows: [],
+  cloudSync: null
 };
 
 /* ===========================
@@ -90,12 +92,15 @@ function closeModal() {
   document.getElementById('modalFoot').innerHTML = '';
 }
 
-function persistState({ immediate = false } = {}) {
+function persistState({ immediate = false, skipCloud = false } = {}) {
   clearTimeout(app.saveTimer);
   const run = async () => {
     const res = await saveAppState(app.state);
     if (!res.idbOk && !res.lsOk) {
       showToast('Warning: Browser storage quota exceeded. Export a JSON backup now.', 'error');
+    }
+    if (!skipCloud && app.cloudSync) {
+      app.cloudSync.schedulePush(app.state);
     }
   };
   if (immediate) return run();
@@ -118,13 +123,6 @@ function getCatalog() {
   return buildCatalog(app.state.transactions, app.state.catalogOverrides);
 }
 
-function getActiveProduct() {
-  if (!app.state.products.length) return null;
-  return (
-    app.state.products.find((p) => p.id === app.activeProductId) ||
-    app.state.products[0]
-  );
-}
 
 /* ===========================
  * Navigation
@@ -144,7 +142,6 @@ function switchTab(tabName) {
     updateExpensePreview();
     if (app.activeExpSub === 'catalog') renderCatalog();
   }
-  if (tabName === 'costing') renderCostingTab();
   if (tabName === 'orders') renderOrdersTab();
   if (tabName === 'pnl') renderPnLTab();
   if (tabName === 'backup') renderBackupTab();
@@ -390,6 +387,9 @@ function renderLedger() {
                 : `<span class="badge badge-opex">OpEx</span>`;
             const assetMeta = tx.assetTag ? `<div class="meta-note">Asset: <strong>${escapeHtml(tx.assetTag)}</strong>${tx.usefulLifeNote ? ` · ${escapeHtml(tx.usefulLifeNote)}` : ''}</div>` : '';
             const notesMeta = tx.notes ? `<div class="meta-note">${escapeHtml(tx.notes)}</div>` : '';
+            const receiptBtn = tx.receiptImage
+              ? `<button class="btn btn-sm btn-soft" data-view-receipt="${escapeHtml(tx.id)}" type="button">Receipt</button>`
+              : '';
             return `
               <tr>
                 <td style="white-space:nowrap;">${formatDate(tx.date)}<div class="meta-note">${escapeHtml(poolName)}</div></td>
@@ -403,6 +403,7 @@ function renderLedger() {
                 <td class="num"><strong>${formatINR(tx.totalAmount)}</strong></td>
                 <td class="num">
                   <div class="row-actions">
+                    ${receiptBtn}
                     <button class="btn btn-sm btn-outline" data-edit-tx="${escapeHtml(tx.id)}" type="button">Edit</button>
                     <button class="btn btn-sm btn-danger" data-del-tx="${escapeHtml(tx.id)}" type="button">Delete</button>
                   </div>
@@ -415,6 +416,12 @@ function renderLedger() {
     </table>
   `;
 
+  wrap.querySelectorAll('[data-view-receipt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tx = app.state.transactions.find((t) => t.id === btn.dataset.viewReceipt);
+      if (tx?.receiptImage) openReceiptViewerModal(tx.receiptImage, `${tx.itemName} (${formatDate(tx.date)})`);
+    });
+  });
   wrap.querySelectorAll('[data-edit-tx]').forEach((btn) => {
     btn.addEventListener('click', () => startEditTransaction(btn.dataset.editTx));
   });
@@ -500,6 +507,201 @@ function updateExpensePreview() {
       <strong>${type === 'opex' ? 'Auto-updates rates' : 'Asset (CapEx)'}</strong>
     </div>
   `;
+}
+
+function openReceiptViewerModal(dataUrl, title = 'Receipt Photo') {
+  openModal({
+    title,
+    bodyHtml: `<div style="text-align:center;"><img src="${escapeHtml(dataUrl)}" alt="${escapeHtml(title)}" style="max-width:100%;max-height:68vh;border-radius:12px;border:1px solid var(--border);" /></div>`,
+    footHtml: `<button class="btn btn-primary" id="rvClose" type="button">Close</button>`,
+    onMount: () => {
+      document.getElementById('rvClose').addEventListener('click', closeModal);
+    }
+  });
+}
+
+function clearExcelImport() {
+  app.pendingImportRows = [];
+  document.getElementById('excelImportPreviewArea').classList.add('hidden');
+  document.getElementById('excelPreviewTableWrap').innerHTML = '';
+  document.getElementById('excelImportSummary').innerHTML = '';
+  const errBox = document.getElementById('excelImportError');
+  errBox.classList.add('hidden');
+  errBox.textContent = '';
+  const f = document.getElementById('excelFileInput');
+  if (f) f.value = '';
+}
+
+function populateImportDefaults() {
+  const poolSel = document.getElementById('impPool');
+  poolSel.innerHTML = app.state.pools
+    .map((pl) => `<option value="${escapeHtml(pl.id)}">${escapeHtml(pl.name)}</option>`)
+    .join('');
+  poolSel.value = app.state.settings.activePoolId;
+
+  const modeSel = document.getElementById('impPaymentMode');
+  modeSel.innerHTML = PAYMENT_MODES.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
+  modeSel.value = 'UPI';
+
+  if (!document.getElementById('impDate').value) {
+    document.getElementById('impDate').value = todayISO();
+  }
+}
+
+function updateExcelImportSummary() {
+  const selected = app.pendingImportRows.filter((r) => r.selected);
+  const totalAmt = selected.reduce((s, r) => s + (Number(r.totalAmount) || 0), 0);
+  document.getElementById('excelImportSummary').innerHTML =
+    `Selected <strong>${selected.length}</strong> of <strong>${app.pendingImportRows.length}</strong> rows · Total: <strong>${formatINR(totalAmt)}</strong>`;
+  const btn = document.getElementById('btnCommitExcelImport');
+  btn.disabled = selected.length === 0;
+  btn.textContent = selected.length ? `Import ${selected.length} Expense${selected.length === 1 ? '' : 's'} (${formatINR(totalAmt)})` : 'Import Selected Expenses';
+}
+
+function renderExcelPreviewTable() {
+  const wrap = document.getElementById('excelPreviewTableWrap');
+  wrap.innerHTML = `
+    <table class="import-preview-table">
+      <thead>
+        <tr>
+          <th style="width:36px;">Use</th>
+          <th>Date</th>
+          <th>Item</th>
+          <th class="num">Qty</th>
+          <th class="num">Rate (₹)</th>
+          <th class="num">Amount (₹)</th>
+          <th>Type</th>
+          <th>Category</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${app.pendingImportRows
+          .map((row, idx) => {
+            const catList = row.type === 'capex' ? CAPEX_CATEGORIES : OPEX_CATEGORIES;
+            const safeCat = catList.includes(row.category) ? row.category : catList[catList.length - 1];
+            row.category = safeCat;
+            const dateVal = row.date || document.getElementById('impDate')?.value || todayISO();
+            return `
+              <tr data-imp-idx="${idx}">
+                <td><input type="checkbox" class="imp-chk" ${row.selected ? 'checked' : ''} aria-label="Include ${escapeHtml(row.itemName)}" /></td>
+                <td><input type="date" class="imp-date" value="${escapeHtml(dateVal)}" style="padding:4px 6px;border-radius:7px;border:1px solid var(--linen-deep);font-size:12px;" /></td>
+                <td><input type="text" class="imp-item" value="${escapeHtml(row.itemName)}" style="width:100%;min-width:130px;" /></td>
+                <td class="num">${formatNumber(row.quantity)}</td>
+                <td class="num">${formatINRRate(row.perPackCost)}</td>
+                <td class="num"><strong>${formatINR(row.totalAmount)}</strong></td>
+                <td>
+                  <select class="imp-type">
+                    <option value="opex" ${row.type === 'opex' ? 'selected' : ''}>OpEx</option>
+                    <option value="capex" ${row.type === 'capex' ? 'selected' : ''}>CapEx</option>
+                  </select>
+                </td>
+                <td>
+                  <select class="imp-cat">
+                    ${catList.map((c) => `<option value="${escapeHtml(c)}" ${c === safeCat ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+                  </select>
+                </td>
+              </tr>
+            `;
+          })
+          .join('')}
+      </tbody>
+    </table>
+  `;
+
+  wrap.querySelectorAll('tr[data-imp-idx]').forEach((tr) => {
+    const idx = Number(tr.dataset.impIdx);
+    const row = app.pendingImportRows[idx];
+    if (!row) return;
+    tr.querySelector('.imp-chk').addEventListener('change', (e) => {
+      row.selected = e.target.checked;
+      updateExcelImportSummary();
+    });
+    tr.querySelector('.imp-date').addEventListener('change', (e) => {
+      row.date = e.target.value;
+    });
+    tr.querySelector('.imp-item').addEventListener('input', (e) => {
+      row.itemName = e.target.value;
+    });
+    tr.querySelector('.imp-type').addEventListener('change', (e) => {
+      row.type = e.target.value === 'capex' ? 'capex' : 'opex';
+      row.category = row.type === 'capex' ? CAPEX_CATEGORIES[0] : OPEX_CATEGORIES[0];
+      renderExcelPreviewTable();
+    });
+    tr.querySelector('.imp-cat').addEventListener('change', (e) => {
+      row.category = e.target.value;
+    });
+  });
+
+  updateExcelImportSummary();
+}
+
+async function handleExcelFileSelected(file) {
+  if (!file) return;
+  const errBox = document.getElementById('excelImportError');
+  errBox.classList.add('hidden');
+  errBox.textContent = '';
+
+  try {
+    const rows = await readExpenseSpreadsheet(file);
+    app.pendingImportRows = rows;
+    populateImportDefaults();
+    document.getElementById('excelImportPreviewArea').classList.remove('hidden');
+    renderExcelPreviewTable();
+    showToast(`Loaded ${rows.length} row${rows.length === 1 ? '' : 's'} from "${file.name}". Review & click Import.`);
+  } catch (err) {
+    app.pendingImportRows = [];
+    document.getElementById('excelImportPreviewArea').classList.add('hidden');
+    errBox.textContent = err.message || 'Could not read spreadsheet.';
+    errBox.classList.remove('hidden');
+    showToast('Could not read Excel/CSV file.', 'error');
+  }
+}
+
+function handleCommitExcelImport() {
+  const selected = app.pendingImportRows.filter((r) => r.selected && String(r.itemName || '').trim());
+  if (!selected.length) {
+    showToast('Select at least one row to import.', 'error');
+    return;
+  }
+
+  const poolId = document.getElementById('impPool').value || app.state.settings.activePoolId;
+  const defDate = document.getElementById('impDate').value || todayISO();
+  const defMode = document.getElementById('impPaymentMode').value || 'UPI';
+  const defVendor = document.getElementById('impVendor').value.trim();
+  const nowIso = new Date().toISOString();
+
+  let totalSum = 0;
+  for (const r of selected) {
+    const total = Math.max(0, Number(r.totalAmount) || 0);
+    totalSum += total;
+    app.state.transactions.push({
+      id: createId('tx'),
+      type: r.type === 'capex' ? 'capex' : 'opex',
+      poolId,
+      category: r.category || (r.type === 'capex' ? 'Other CapEx' : 'Other OpEx'),
+      itemName: String(r.itemName).trim(),
+      quantity: Math.max(0.0001, Number(r.quantity) || 1),
+      unitSize: Math.max(0.0001, Number(r.unitSize) || 1),
+      unit: r.unit || 'pcs',
+      totalAmount: total,
+      paymentMode: r.paymentMode || defMode,
+      date: r.date || defDate,
+      vendor: r.vendor || defVendor,
+      notes: r.notes ? `${r.notes} (Excel import)` : 'Imported from Excel/CSV',
+      assetTag: '',
+      usefulLifeNote: '',
+      receiptImage: '',
+      receiptName: '',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+  }
+
+  app.state.settings.activePoolId = poolId;
+  persistState({ immediate: true });
+  clearExcelImport();
+  renderDashboard();
+  showToast(`Imported ${selected.length} expense${selected.length === 1 ? '' : 's'} totaling ${formatINR(totalSum)}!`);
 }
 
 function resetExpenseForm() {
@@ -854,680 +1056,8 @@ function openCatalogOverrideModal(catalogKey = null) {
 }
 
 /* ===========================
- * TAB 3: Product Costing
+ * TAB 3: Orders
  * =========================== */
-function renderCostingTab() {
-  const recipeList = document.getElementById('recipeList');
-  const editorContainer = document.getElementById('productEditorContainer');
-  document.getElementById('recipeCountLabel').textContent = `${app.state.products.length} saved recipe${app.state.products.length === 1 ? '' : 's'}`;
-
-  if (!app.state.products.length) {
-    recipeList.innerHTML = `<div class="empty-inline">No recipes saved yet. Click <strong>+ New Recipe</strong> to build your first bouquet or gift box BOM.</div>`;
-    editorContainer.innerHTML = `
-      <div class="card empty-state">
-        <p>Start by creating a composite product recipe (e.g., <strong>5-Rose Hand Bouquet</strong> or <strong>Festive Gift Hamper</strong>).</p>
-        <button id="btnEmptyNewProduct" class="btn btn-primary" type="button">+ Create First Recipe</button>
-      </div>
-    `;
-    document.getElementById('btnEmptyNewProduct').addEventListener('click', createNewProduct);
-    return;
-  }
-
-  const active = getActiveProduct();
-  app.activeProductId = active.id;
-
-  recipeList.innerHTML = app.state.products
-    .map((prod) => {
-      const c = computeProductCosting(prod);
-      return `
-        <div class="recipe-card ${prod.id === active.id ? 'active' : ''}" data-select-prod="${escapeHtml(prod.id)}" tabindex="0" role="button">
-          <div class="recipe-card-top">
-            <span class="recipe-name">${escapeHtml(prod.name)}</span>
-            <span class="badge badge-neutral">${escapeHtml(prod.sku || 'SKU')}</span>
-          </div>
-          <div class="recipe-meta">
-            <span>Cost: <strong>${formatINR(c.totalCost)}</strong></span>
-            <span>Sell: <strong>${formatINR(c.finalSellingPrice)}</strong></span>
-          </div>
-          <div class="recipe-meta" style="margin-top:3px;">
-            <span>Profit: <strong style="color:${c.netProfit >= 0 ? 'var(--sage)' : 'var(--crimson)'};">${formatINR(c.netProfit)}</strong></span>
-            <span>Margin ${formatPercent(c.effectiveMarginPct)}</span>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  recipeList.querySelectorAll('[data-select-prod]').forEach((card) => {
-    card.addEventListener('click', () => {
-      app.activeProductId = card.dataset.selectProd;
-      renderCostingTab();
-    });
-  });
-
-  renderActiveProductEditor(active);
-}
-
-function renderActiveProductEditor(product) {
-  const catalog = getCatalog();
-  const container = document.getElementById('productEditorContainer');
-  const pricing = product.pricing || {};
-  const addons = product.addons || {};
-
-  container.innerHTML = `
-    <div class="costing-split">
-      <!-- Left: Recipe Details, BOM Table, Add-ons & Pricing Controls -->
-      <div>
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title" id="activeProdHeading">${escapeHtml(product.name)}</h2>
-              <p class="card-subtitle">Edit BOM quantities, sync OpEx rates, or log batch production.</p>
-            </div>
-            <div class="btn-row">
-              <button class="btn btn-sm btn-soft" id="btnSyncThisProduct" type="button">Sync Latest OpEx</button>
-              <button class="btn btn-sm btn-outline" id="btnDuplicateProduct" type="button">Duplicate</button>
-              <button class="btn btn-sm btn-accent" id="btnRecordBatch" type="button">Record Batch</button>
-              <button class="btn btn-sm btn-danger" id="btnDeleteProduct" type="button">Delete</button>
-            </div>
-          </div>
-
-          <div class="form-grid cols-3" style="margin-bottom: 14px;">
-            <div class="field">
-              <label for="prodName">Product Name</label>
-              <input id="prodName" type="text" value="${escapeHtml(product.name)}" />
-            </div>
-            <div class="field">
-              <label for="prodSku">SKU / Code</label>
-              <input id="prodSku" type="text" value="${escapeHtml(product.sku || '')}" placeholder="e.g., TB-BQ-05R" />
-            </div>
-            <div class="field">
-              <label for="prodCategory">Category</label>
-              <input id="prodCategory" type="text" value="${escapeHtml(product.category || 'Bouquets')}" placeholder="e.g., Bouquets, Hampers" />
-            </div>
-            <div class="field full">
-              <label for="prodNotes">Crafting / Recipe Notes</label>
-              <input id="prodNotes" type="text" value="${escapeHtml(product.notes || '')}" placeholder="Ribbon length, wrapping style, care tag details..." />
-            </div>
-          </div>
-
-          <div class="divider"></div>
-
-          <!-- BOM Builder -->
-          <div class="card-header" style="margin-bottom: 10px;">
-            <div>
-              <h3 style="margin:0;font-size:15.5px;color:var(--sage-dark);">Bill of Materials (BOM)</h3>
-              <p class="card-subtitle">Add items carried forward from your OpEx Item Price Catalog or ad-hoc lines.</p>
-            </div>
-          </div>
-
-          <div class="filter-bar" style="grid-template-columns: 1.6fr auto auto; margin-bottom: 12px;">
-            <select id="bomCatalogPicker" aria-label="Select item from OpEx catalog">
-              ${
-                catalog.length
-                  ? catalog
-                      .map(
-                        (c) =>
-                          `<option value="${escapeHtml(c.key)}">${escapeHtml(c.itemName)} — ${formatINRRate(c.activeRate)}/${escapeHtml(c.unit)} (${c.activeSource})</option>`
-                      )
-                      .join('')
-                  : '<option value="">No OpEx catalog items yet</option>'
-              }
-            </select>
-            <button id="btnAddBomFromCatalog" class="btn btn-sm btn-primary" type="button" ${catalog.length ? '' : 'disabled'}>+ Add from Catalog</button>
-            <button id="btnAddBomAdHoc" class="btn btn-sm btn-outline" type="button">+ Ad-hoc Line</button>
-          </div>
-
-          <div class="table-wrap">
-            <table class="bom-table" style="min-width: 580px;">
-              <thead>
-                <tr>
-                  <th>Material / Line Item</th>
-                  <th>Source</th>
-                  <th class="num">Qty / Unit</th>
-                  <th>Unit</th>
-                  <th class="num">Unit Rate (₹)</th>
-                  <th class="num">Line Cost (₹)</th>
-                  <th class="num"></th>
-                </tr>
-              </thead>
-              <tbody id="bomTableBody">
-                ${
-                  product.lines.length
-                    ? product.lines
-                        .map((ln) => {
-                          const lineCost = (Number(ln.qty) || 0) * (Number(ln.unitRate) || 0);
-                          return `
-                            <tr data-line-id="${escapeHtml(ln.id)}">
-                              <td>
-                                <input type="text" class="bom-name-input" data-field="itemName" value="${escapeHtml(ln.itemName)}" style="width:100%;min-width:140px;" />
-                              </td>
-                              <td>
-                                <span class="badge ${ln.isAdHoc ? 'badge-neutral' : 'badge-opex'}">${ln.isAdHoc ? 'Ad-hoc' : escapeHtml(ln.rateSource || 'catalog')}</span>
-                              </td>
-                              <td class="num">
-                                <input type="number" step="any" min="0" class="bom-qty-input" data-field="qty" value="${ln.qty}" />
-                              </td>
-                              <td>
-                                <select data-field="unit" style="min-width:70px;">
-                                  ${UNIT_OPTIONS.map((u) => `<option value="${u.value}" ${u.value === ln.unit ? 'selected' : ''}>${u.value}</option>`).join('')}
-                                </select>
-                              </td>
-                              <td class="num">
-                                <input type="number" step="0.0001" min="0" class="bom-rate-input" data-field="unitRate" value="${ln.unitRate}" />
-                              </td>
-                              <td class="num"><strong class="bom-line-cost">${formatINR(lineCost)}</strong></td>
-                              <td class="num">
-                                <button class="btn btn-icon btn-danger" data-del-line="${escapeHtml(ln.id)}" type="button" aria-label="Remove line">✕</button>
-                              </td>
-                            </tr>
-                          `;
-                        })
-                        .join('')
-                    : `<tr><td colspan="7" class="empty-state">No materials added yet. Pick an item from the catalog above.</td></tr>`
-                }
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Add-ons & Pricing Calculator -->
-        <div class="card">
-          <h3 style="margin:0 0 12px;font-size:15.5px;color:var(--sage-dark);">Add-ons &amp; Pricing Calculator</h3>
-          <div class="form-grid cols-3" style="margin-bottom: 14px;">
-            <div class="field">
-              <label for="addonPackaging">Extra Packaging (₹)</label>
-              <input id="addonPackaging" type="number" step="0.01" min="0" value="${addons.packaging || 0}" />
-            </div>
-            <div class="field">
-              <label for="addonLabor">Labor / Crafting (₹)</label>
-              <input id="addonLabor" type="number" step="0.01" min="0" value="${addons.labor || 0}" />
-            </div>
-            <div class="field">
-              <label for="addonOverhead">Overhead / Misc (₹)</label>
-              <input id="addonOverhead" type="number" step="0.01" min="0" value="${addons.overhead || 0}" />
-            </div>
-          </div>
-
-          <div class="divider"></div>
-
-          <div class="form-grid cols-3">
-            <div class="field">
-              <label>Pricing Target Basis</label>
-              <div class="seg-toggle" style="width:100%;">
-                <button class="seg-btn ${pricing.mode !== 'markup' ? 'active' : ''}" id="btnModeMargin" type="button" style="flex:1;padding:8px 6px;font-size:12.5px;">Gross Margin %</button>
-                <button class="seg-btn ${pricing.mode === 'markup' ? 'active' : ''}" id="btnModeMarkup" type="button" style="flex:1;padding:8px 6px;font-size:12.5px;">Markup %</button>
-              </div>
-              <span class="field-hint">Margin is % of Selling Price; Markup is % added on Cost.</span>
-            </div>
-
-            <div class="field">
-              <label for="priceTargetPct" id="priceTargetLabel">${pricing.mode === 'markup' ? 'Target Markup on Cost (%)' : 'Target Gross Margin (%)'}</label>
-              <input id="priceTargetPct" type="number" step="0.5" min="0" value="${pricing.targetPct ?? 40}" />
-            </div>
-
-            <div class="field">
-              <label for="pricePlatformPct">Platform / Payment Fee (%)</label>
-              <input id="pricePlatformPct" type="number" step="0.1" min="0" max="95" value="${pricing.platformFeePct ?? 0}" />
-            </div>
-
-            <div class="field">
-              <label for="priceDeliveryFee">Delivery Fee (₹)</label>
-              <input id="priceDeliveryFee" type="number" step="1" min="0" value="${pricing.deliveryFee ?? 0}" />
-            </div>
-
-            <div class="field full" style="justify-content:center;">
-              <label class="checkbox-row">
-                <input id="priceIncludeDelivery" type="checkbox" ${pricing.includeDeliveryInPrice ? 'checked' : ''} />
-                <span>Include Delivery Fee inside Selling Price (Free-delivery offer). Uncheck if customer pays delivery separately.</span>
-              </label>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Right: Live Sticky Cost Roll-up & Selling Price Summary -->
-      <div class="pricing-sticky">
-        <div class="pricing-summary" id="pricingSummaryPanel"></div>
-      </div>
-    </div>
-  `;
-
-  updateLivePricingPanel(product);
-  bindProductEditorEvents(product);
-}
-
-function updateLivePricingPanel(product) {
-  const c = computeProductCosting(product);
-  const panel = document.getElementById('pricingSummaryPanel');
-  if (!panel) return;
-
-  const warningHtml = c.invalidMargin
-    ? `<div class="alert-banner critical" style="margin-bottom:10px;padding:9px 11px;font-size:12px;">${escapeHtml(c.validationMessage)}</div>`
-    : '';
-
-  panel.innerHTML = `
-    <h3>${escapeHtml(product.name)} — Roll-up</h3>
-    ${warningHtml}
-    <div class="summary-row">
-      <span>Direct Materials (COGS)</span>
-      <strong>${formatINR(c.directMaterials)}</strong>
-    </div>
-    <div class="summary-row">
-      <span>Packaging + Labor + Overhead</span>
-      <strong>${formatINR(c.packaging + c.labor + c.overhead)}</strong>
-    </div>
-    <div class="summary-row" style="font-weight:700;border-bottom-color:rgba(250,246,241,0.3);">
-      <span>Total Cost of Goods</span>
-      <strong>${formatINR(c.totalCost)}</strong>
-    </div>
-    <div class="summary-row">
-      <span>Product Price (${c.includeDeliveryInPrice ? 'incl. delivery' : 'ex-delivery'})</span>
-      <strong>${formatINR(c.productSellingPrice)}</strong>
-    </div>
-    <div class="summary-row">
-      <span>Platform / Payment Fee (${formatNumber(c.platformFeePct)}%)</span>
-      <strong>${formatINR(c.platformFeeAmount)}</strong>
-    </div>
-    <div class="summary-row">
-      <span>Delivery Fee (${c.includeDeliveryInPrice ? 'absorbed' : 'customer-paid'})</span>
-      <strong>${formatINR(c.deliveryFee)}</strong>
-    </div>
-    <div class="summary-row total">
-      <span>Final Selling Price</span>
-      <span>${formatINR(c.finalSellingPrice)}</span>
-    </div>
-    <div class="summary-row profit">
-      <span>Net Profit per Unit</span>
-      <strong style="font-size:18px;color:${c.netProfit >= 0 ? '#D8F2DF' : '#FFD1D3'};">${formatINR(c.netProfit)}</strong>
-    </div>
-    <div class="summary-metrics">
-      <div class="metric-tile">
-        <small>Effective Gross Margin</small>
-        <strong>${formatPercent(c.effectiveMarginPct)}</strong>
-      </div>
-      <div class="metric-tile">
-        <small>Effective Markup on Cost</small>
-        <strong>${formatPercent(c.effectiveMarkupPct)}</strong>
-      </div>
-    </div>
-    <p style="font-size:11.5px;color:rgba(250,246,241,0.72);margin:12px 0 0;line-height:1.4;">
-      ${c.includeDeliveryInPrice
-        ? 'All-in pricing: free delivery for customer; net profit already deducts delivery &amp; platform fees.'
-        : `Checkout total = Product Price ${formatINR(c.productSellingPrice)} + Delivery ${formatINR(c.deliveryFee)}. Effective margin on all-in total: ${formatPercent(c.allInMarginPct)}.`}
-    </p>
-  `;
-
-  // Also refresh matching sidebar card subtly
-  const card = document.querySelector(`.recipe-card[data-select-prod="${product.id}"]`);
-  if (card) {
-    card.querySelector('.recipe-name').textContent = product.name;
-    const metas = card.querySelectorAll('.recipe-meta');
-    if (metas[0]) {
-      metas[0].innerHTML = `<span>Cost: <strong>${formatINR(c.totalCost)}</strong></span><span>Sell: <strong>${formatINR(c.finalSellingPrice)}</strong></span>`;
-    }
-    if (metas[1]) {
-      metas[1].innerHTML = `<span>Profit: <strong style="color:${c.netProfit >= 0 ? 'var(--sage)' : 'var(--crimson)'};">${formatINR(c.netProfit)}</strong></span><span>Margin ${formatPercent(c.effectiveMarginPct)}</span>`;
-    }
-  }
-}
-
-function bindProductEditorEvents(product) {
-  const touchProduct = () => {
-    product.updatedAt = new Date().toISOString();
-    persistState();
-    updateLivePricingPanel(product);
-  };
-
-  document.getElementById('prodName').addEventListener('input', (e) => {
-    product.name = e.target.value;
-    document.getElementById('activeProdHeading').textContent = product.name || 'Untitled Product';
-    touchProduct();
-  });
-  document.getElementById('prodSku').addEventListener('input', (e) => {
-    product.sku = e.target.value;
-    touchProduct();
-  });
-  document.getElementById('prodCategory').addEventListener('input', (e) => {
-    product.category = e.target.value;
-    touchProduct();
-  });
-  document.getElementById('prodNotes').addEventListener('input', (e) => {
-    product.notes = e.target.value;
-    touchProduct();
-  });
-
-  // Add-ons
-  document.getElementById('addonPackaging').addEventListener('input', (e) => {
-    product.addons.packaging = Math.max(0, toNumber(e.target.value, 0));
-    touchProduct();
-  });
-  document.getElementById('addonLabor').addEventListener('input', (e) => {
-    product.addons.labor = Math.max(0, toNumber(e.target.value, 0));
-    touchProduct();
-  });
-  document.getElementById('addonOverhead').addEventListener('input', (e) => {
-    product.addons.overhead = Math.max(0, toNumber(e.target.value, 0));
-    touchProduct();
-  });
-
-  // Pricing mode toggle
-  document.getElementById('btnModeMargin').addEventListener('click', () => {
-    product.pricing.mode = 'margin';
-    document.getElementById('btnModeMargin').classList.add('active');
-    document.getElementById('btnModeMarkup').classList.remove('active');
-    document.getElementById('priceTargetLabel').textContent = 'Target Gross Margin (%)';
-    touchProduct();
-  });
-  document.getElementById('btnModeMarkup').addEventListener('click', () => {
-    product.pricing.mode = 'markup';
-    document.getElementById('btnModeMarkup').classList.add('active');
-    document.getElementById('btnModeMargin').classList.remove('active');
-    document.getElementById('priceTargetLabel').textContent = 'Target Markup on Cost (%)';
-    touchProduct();
-  });
-
-  document.getElementById('priceTargetPct').addEventListener('input', (e) => {
-    product.pricing.targetPct = Math.max(0, toNumber(e.target.value, 0));
-    touchProduct();
-  });
-  document.getElementById('pricePlatformPct').addEventListener('input', (e) => {
-    product.pricing.platformFeePct = Math.max(0, Math.min(95, toNumber(e.target.value, 0)));
-    touchProduct();
-  });
-  document.getElementById('priceDeliveryFee').addEventListener('input', (e) => {
-    product.pricing.deliveryFee = Math.max(0, toNumber(e.target.value, 0));
-    touchProduct();
-  });
-  document.getElementById('priceIncludeDelivery').addEventListener('change', (e) => {
-    product.pricing.includeDeliveryInPrice = e.target.checked;
-    touchProduct();
-  });
-
-  // Add BOM lines
-  document.getElementById('btnAddBomFromCatalog').addEventListener('click', () => {
-    const key = document.getElementById('bomCatalogPicker').value;
-    const cat = getCatalogMap(getCatalog()).get(key);
-    if (!cat) return;
-    product.lines.push({
-      id: createId('line'),
-      catalogKey: cat.key,
-      itemName: cat.itemName,
-      unit: cat.unit,
-      qty: 1,
-      unitRate: Number(cat.activeRate.toFixed(4)),
-      rateSource: cat.activeSource,
-      isAdHoc: false
-    });
-    persistState();
-    renderCostingTab();
-  });
-
-  document.getElementById('btnAddBomAdHoc').addEventListener('click', () => {
-    product.lines.push({
-      id: createId('line'),
-      catalogKey: '',
-      itemName: 'Custom Material',
-      unit: 'pcs',
-      qty: 1,
-      unitRate: 0,
-      rateSource: 'adhoc',
-      isAdHoc: true
-    });
-    persistState();
-    renderCostingTab();
-  });
-
-  // Live BOM edits
-  document.querySelectorAll('#bomTableBody tr[data-line-id]').forEach((row) => {
-    const lineId = row.dataset.lineId;
-    const line = product.lines.find((l) => l.id === lineId);
-    if (!line) return;
-
-    row.querySelectorAll('[data-field]').forEach((input) => {
-      const evName = input.tagName === 'SELECT' ? 'change' : 'input';
-      input.addEventListener(evName, (e) => {
-        const field = input.dataset.field;
-        if (field === 'qty') line.qty = Math.max(0, toNumber(e.target.value, 0));
-        else if (field === 'unitRate') {
-          line.unitRate = Math.max(0, toNumber(e.target.value, 0));
-          if (!line.isAdHoc) line.rateSource = 'manual';
-        } else if (field === 'unit') line.unit = e.target.value;
-        else if (field === 'itemName') line.itemName = e.target.value;
-
-        const costCell = row.querySelector('.bom-line-cost');
-        if (costCell) costCell.textContent = formatINR((line.qty || 0) * (line.unitRate || 0));
-        touchProduct();
-      });
-    });
-
-    const delBtn = row.querySelector('[data-del-line]');
-    if (delBtn) {
-      delBtn.addEventListener('click', () => {
-        product.lines = product.lines.filter((l) => l.id !== lineId);
-        persistState();
-        renderCostingTab();
-      });
-    }
-  });
-
-  // Product actions
-  document.getElementById('btnSyncThisProduct').addEventListener('click', () => {
-    const catMap = getCatalogMap(getCatalog());
-    const { product: updated, updatedCount } = syncProductRates(product, catMap, 'active');
-    const idx = app.state.products.findIndex((p) => p.id === product.id);
-    if (idx >= 0) app.state.products[idx] = updated;
-    persistState();
-    renderCostingTab();
-    showToast(updatedCount > 0 ? `Synced ${updatedCount} BOM line rate${updatedCount === 1 ? '' : 's'} from OpEx catalog.` : 'All BOM rates are already up to date.');
-  });
-
-  document.getElementById('btnDuplicateProduct').addEventListener('click', () => {
-    const clone = JSON.parse(JSON.stringify(product));
-    clone.id = createId('prod');
-    clone.name = `${product.name} (Copy)`;
-    clone.sku = product.sku ? `${product.sku}-COPY` : '';
-    clone.lines = clone.lines.map((l) => ({ ...l, id: createId('line') }));
-    clone.createdAt = new Date().toISOString();
-    clone.updatedAt = clone.createdAt;
-    app.state.products.push(clone);
-    app.activeProductId = clone.id;
-    persistState();
-    renderCostingTab();
-    showToast(`Duplicated "${product.name}".`);
-  });
-
-  document.getElementById('btnDeleteProduct').addEventListener('click', () => {
-    openModal({
-      title: 'Delete Product Recipe?',
-      bodyHtml: `<p>Delete <strong>${escapeHtml(product.name)}</strong>? Your OpEx ledger transactions will not be affected.</p>`,
-      footHtml: `
-        <button class="btn btn-outline" id="dpCancel" type="button">Cancel</button>
-        <button class="btn btn-danger" id="dpConfirm" type="button">Delete Recipe</button>
-      `,
-      onMount: () => {
-        document.getElementById('dpCancel').addEventListener('click', closeModal);
-        document.getElementById('dpConfirm').addEventListener('click', () => {
-          app.state.products = app.state.products.filter((p) => p.id !== product.id);
-          app.activeProductId = app.state.products[0]?.id || null;
-          persistState();
-          closeModal();
-          renderCostingTab();
-          showToast(`Deleted recipe "${product.name}".`);
-        });
-      }
-    });
-  });
-
-  document.getElementById('btnRecordBatch').addEventListener('click', () => openBatchProductionModal(product));
-}
-
-function createNewProduct() {
-  const catalog = getCatalog();
-  const lines = catalog.slice(0, 1).map((c) => ({
-    id: createId('line'),
-    catalogKey: c.key,
-    itemName: c.itemName,
-    unit: c.unit,
-    qty: 1,
-    unitRate: Number(c.activeRate.toFixed(4)),
-    rateSource: c.activeSource,
-    isAdHoc: false
-  }));
-  const nowIso = new Date().toISOString();
-  const newProd = {
-    id: createId('prod'),
-    name: 'New Floral Creation',
-    sku: `TB-${String(app.state.products.length + 1).padStart(3, '0')}`,
-    category: 'Bouquets',
-    notes: '',
-    lines,
-    addons: { packaging: 20, labor: 50, overhead: 10 },
-    pricing: {
-      mode: app.state.settings.defaultMarginMode || 'margin',
-      targetPct: app.state.settings.defaultTargetPct ?? 40,
-      deliveryFee: app.state.settings.defaultDeliveryFee ?? 60,
-      includeDeliveryInPrice: false,
-      platformFeePct: app.state.settings.defaultPlatformFeePct ?? 2
-    },
-    createdAt: nowIso,
-    updatedAt: nowIso
-  };
-  app.state.products.push(newProd);
-  app.activeProductId = newProd.id;
-  persistState();
-  renderCostingTab();
-  showToast('Created new product recipe.');
-}
-
-function syncAllProductsGlobal() {
-  const catMap = getCatalogMap(getCatalog());
-  let totalUpdatedLines = 0;
-  let updatedRecipes = 0;
-  app.state.products = app.state.products.map((prod) => {
-    const res = syncProductRates(prod, catMap, 'active');
-    if (res.updatedCount > 0) {
-      totalUpdatedLines += res.updatedCount;
-      updatedRecipes += 1;
-    }
-    return res.product;
-  });
-  persistState();
-  if (app.activeTab === 'costing') renderCostingTab();
-  showToast(
-    totalUpdatedLines > 0
-      ? `Synced ${totalUpdatedLines} BOM line${totalUpdatedLines === 1 ? '' : 's'} across ${updatedRecipes} recipe${updatedRecipes === 1 ? '' : 's'}.`
-      : 'All product recipes already match your latest OpEx catalog rates.'
-  );
-}
-
-function openBatchProductionModal(product) {
-  const c = computeProductCosting(product);
-  openModal({
-    title: `Record Batch Production`,
-    bodyHtml: `
-      <p class="card-subtitle" style="margin-bottom:12px;">Deduct production cost for <strong>${escapeHtml(product.name)}</strong> directly from a budget pool. Batch entries stay separated from raw material catalog unit rates.</p>
-      <form id="batchForm" class="form-grid">
-        <div class="field">
-          <label for="batchQty">Units Produced *</label>
-          <input id="batchQty" type="number" min="1" step="1" value="5" required />
-        </div>
-        <div class="field">
-          <label for="batchPool">Deduct From Pool *</label>
-          <select id="batchPool">
-            ${app.state.pools.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === app.state.settings.activePoolId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')}
-          </select>
-        </div>
-        <div class="field">
-          <label for="batchBasis">Cost Basis per Unit</label>
-          <select id="batchBasis">
-            <option value="total">Total Cost of Goods (${formatINR(c.totalCost)}/unit)</option>
-            <option value="direct">Direct Materials COGS only (${formatINR(c.directMaterials)}/unit)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="batchDate">Production Date</label>
-          <input id="batchDate" type="date" value="${todayISO()}" />
-        </div>
-        <div class="field full">
-          <label for="batchNotes">Order / Event Note</label>
-          <input id="batchNotes" type="text" placeholder="e.g., Weekend pop-up stall batch" />
-        </div>
-      </form>
-      <div id="batchPreview" class="preview-box" style="margin-top:12px;"></div>
-    `,
-    footHtml: `
-      <button class="btn btn-outline" id="bpCancel" type="button">Cancel</button>
-      <button class="btn btn-accent" id="bpConfirm" type="button">Log Batch Deduction</button>
-    `,
-    onMount: () => {
-      const updatePreview = () => {
-        const qty = Math.max(1, toNumber(document.getElementById('batchQty').value, 1));
-        const basis = document.getElementById('batchBasis').value;
-        const unitCost = basis === 'direct' ? c.directMaterials : c.totalCost;
-        const total = qty * unitCost;
-        const estRevenue = qty * c.productSellingPrice;
-        const estProfit = qty * c.netProfit;
-        document.getElementById('batchPreview').innerHTML = `
-          <div class="preview-item"><small>Pool Deduction</small><strong>${formatINR(total)}</strong></div>
-          <div class="preview-item"><small>Est. Product Revenue</small><strong>${formatINR(estRevenue)}</strong></div>
-          <div class="preview-item"><small>Est. Net Profit</small><strong>${formatINR(estProfit)}</strong></div>
-        `;
-      };
-      updatePreview();
-      document.getElementById('batchQty').addEventListener('input', updatePreview);
-      document.getElementById('batchBasis').addEventListener('change', updatePreview);
-      document.getElementById('bpCancel').addEventListener('click', closeModal);
-      document.getElementById('bpConfirm').addEventListener('click', () => {
-        const qty = Math.max(1, toNumber(document.getElementById('batchQty').value, 1));
-        const poolId = document.getElementById('batchPool').value;
-        const basis = document.getElementById('batchBasis').value;
-        const date = document.getElementById('batchDate').value || todayISO();
-        const extraNote = document.getElementById('batchNotes').value.trim();
-        const unitCost = basis === 'direct' ? c.directMaterials : c.totalCost;
-        const total = Number((qty * unitCost).toFixed(2));
-        const nowIso = new Date().toISOString();
-
-        app.state.transactions.push({
-          id: createId('tx'),
-          type: 'opex',
-          isBatchProduction: true,
-          productId: product.id,
-          poolId,
-          date,
-          category: 'Batch Production',
-          itemName: `Batch: ${product.name}`,
-          quantity: qty,
-          unitSize: 1,
-          unit: 'pcs',
-          totalAmount: total,
-          paymentMode: 'Internal Allocation',
-          vendor: 'Thoma BLOOMS Studio',
-          notes: `${basis === 'direct' ? 'Direct COGS' : 'Total COGS incl. add-ons'} (${formatINR(unitCost)}/unit)${extraNote ? ` — ${extraNote}` : ''}`,
-          createdAt: nowIso,
-          updatedAt: nowIso
-        });
-        app.state.settings.activePoolId = poolId;
-        persistState();
-        closeModal();
-        renderDashboard();
-        showToast(`Logged batch of ${qty} × "${product.name}" (${formatINR(total)} deducted).`);
-      });
-    }
-  });
-}
-
-/* ===========================
- * TAB 4: Orders
- * =========================== */
-function populateOrderSuggestions() {
-  const dl = document.getElementById('orderProductSuggestions');
-  if (!dl) return;
-  dl.innerHTML = app.state.products
-    .map((p) => `<option value="${escapeHtml(p.name)}"></option>`)
-    .join('');
-}
-
 function resetOrderForm() {
   if (!Array.isArray(app.state.orders)) app.state.orders = [];
   document.getElementById('ordEditId').value = '';
@@ -1546,12 +1076,10 @@ function resetOrderForm() {
   document.getElementById('ordDeliveryDate').value = '';
   document.getElementById('ordCustomerLocation').value = '';
   document.getElementById('ordNotes').value = '';
-  populateOrderSuggestions();
 }
 
 function renderOrdersTab() {
   if (!Array.isArray(app.state.orders)) app.state.orders = [];
-  populateOrderSuggestions();
   if (!document.getElementById('ordEditId').value && !document.getElementById('ordUniqueId').value) {
     document.getElementById('ordUniqueId').value = generateNextOrderId(app.state.orders);
   }
@@ -2076,7 +1604,7 @@ async function renderBackupTab() {
     </div>
     <div class="info-tile">
       <small>Records Saved</small>
-      <strong>${app.state.pools.length} pools · ${app.state.transactions.length} tx · ${app.state.products.length} SKUs · ${(app.state.orders || []).length} orders</strong>
+      <strong>${app.state.pools.length} pools · ${app.state.transactions.length} tx · ${(app.state.orders || []).length} orders</strong>
     </div>
     <div class="info-tile">
       <small>Schema Version</small>
@@ -2254,11 +1782,10 @@ function handleRestoreFile(file) {
       openModal({
         title: 'Restore JSON Backup',
         bodyHtml: `
-          <p>Ready to import backup (Schema v${fromVersion}${migrated ? ' → migrated to v3' : ''}):</p>
+          <p>Ready to import backup (Schema v${fromVersion}${migrated ? ' → migrated to v4' : ''}):</p>
           <div class="info-grid" style="margin-top:10px;">
             <div class="info-tile"><small>Pools</small><strong>${imported.pools.length}</strong></div>
             <div class="info-tile"><small>Transactions</small><strong>${imported.transactions.length}</strong></div>
-            <div class="info-tile"><small>Product Recipes</small><strong>${imported.products.length}</strong></div>
             <div class="info-tile"><small>Orders</small><strong>${(imported.orders || []).length}</strong></div>
           </div>
           ${warnHtml}
@@ -2273,7 +1800,6 @@ function handleRestoreFile(file) {
           document.getElementById('impCancel').addEventListener('click', closeModal);
           document.getElementById('impMerge').addEventListener('click', async () => {
             app.state = mergeStates(app.state, imported);
-            app.activeProductId = app.state.products[0]?.id || null;
             await persistState({ immediate: true });
             closeModal();
             refreshAllViews();
@@ -2281,7 +1807,6 @@ function handleRestoreFile(file) {
           });
           document.getElementById('impReplace').addEventListener('click', async () => {
             app.state = imported;
-            app.activeProductId = app.state.products[0]?.id || null;
             await persistState({ immediate: true });
             closeModal();
             refreshAllViews();
@@ -2299,7 +1824,7 @@ function handleRestoreFile(file) {
 function confirmResetWorkspace() {
   openModal({
     title: 'Reset to Blank Workspace?',
-    bodyHtml: `<p>This clears all transactions, overrides, and recipes on this device, keeping only fresh default <strong>₹10,000</strong> and <strong>₹20,000</strong> pools. Consider downloading a JSON backup first.</p>`,
+    bodyHtml: `<p>This clears all transactions, overrides, and orders on this device, keeping only fresh default <strong>₹10,000</strong> and <strong>₹20,000</strong> pools. Consider downloading a JSON backup first.</p>`,
     footHtml: `
       <button class="btn btn-outline" id="rsCancel" type="button">Cancel</button>
       <button class="btn btn-soft" id="rsBackupFirst" type="button">Download Backup</button>
@@ -2313,7 +1838,6 @@ function confirmResetWorkspace() {
       });
       document.getElementById('rsConfirm').addEventListener('click', async () => {
         app.state = createEmptyState();
-        app.activeProductId = null;
         await persistState({ immediate: true });
         closeModal();
         refreshAllViews();
@@ -2327,7 +1851,6 @@ function refreshAllViews() {
   populateExpenseDropdowns();
   renderDashboard();
   if (app.activeExpSub === 'catalog') renderCatalog();
-  if (app.activeTab === 'costing') renderCostingTab();
   if (app.activeTab === 'orders') renderOrdersTab();
   if (app.activeTab === 'pnl') renderPnLTab();
   if (app.activeTab === 'backup') renderBackupTab();
@@ -2336,12 +1859,85 @@ function refreshAllViews() {
 /* ===========================
  * PWA & Network Status
  * =========================== */
+function updateCloudSyncUI({ status, userEmail, lastSyncedAt, error }) {
+  const pill = document.getElementById('cloudSyncHeaderPill');
+  const badge = document.getElementById('cloudSyncBadge');
+  const detail = document.getElementById('cloudSyncDetail');
+  const errBox = document.getElementById('cloudSyncError');
+  const btnIn = document.getElementById('btnCloudSignIn');
+  const btnNow = document.getElementById('btnCloudSyncNow');
+  const btnOut = document.getElementById('btnCloudSignOut');
+  if (!pill || !badge) return;
+
+  pill.className = 'status-pill cloud-pill';
+  let pillText = 'Local Only';
+  let badgeText = 'Local Only';
+  let badgeClass = 'badge badge-neutral';
+
+  if (status === 'connecting') {
+    pillText = 'Connecting…';
+    badgeText = 'Connecting…';
+    badgeClass = 'badge badge-warn';
+    pill.classList.add('syncing');
+  } else if (status === 'syncing') {
+    pillText = 'Syncing…';
+    badgeText = 'Syncing…';
+    badgeClass = 'badge badge-warn';
+    pill.classList.add('syncing');
+  } else if (status === 'synced') {
+    pillText = 'Synced';
+    badgeText = 'Live Sync Active';
+    badgeClass = 'badge badge-ok';
+    pill.classList.add('synced');
+  } else if (status === 'offline') {
+    pillText = 'Sync Paused';
+    badgeText = 'Offline (Local Saved)';
+    badgeClass = 'badge badge-warn';
+    pill.classList.add('syncing');
+  } else if (status === 'error') {
+    pillText = 'Sync Error';
+    badgeText = 'Needs Setup';
+    badgeClass = 'badge badge-crit';
+    pill.classList.add('error');
+  }
+
+  pill.textContent = pillText;
+  badge.textContent = badgeText;
+  badge.className = badgeClass;
+
+  const signedIn = Boolean(userEmail);
+  btnIn.classList.toggle('hidden', signedIn);
+  btnNow.classList.toggle('hidden', !signedIn);
+  btnOut.classList.toggle('hidden', !signedIn);
+
+  if (signedIn) {
+    const timeStr = lastSyncedAt
+      ? new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
+      : '';
+    detail.innerHTML = `Signed in as <strong>${escapeHtml(userEmail)}</strong>${timeStr ? ` · Last synced at <strong>${escapeHtml(timeStr)}</strong>` : ''}. Changes sync automatically between Mobile &amp; Desktop (receipt photos stay local on the device that captured them).`;
+  } else {
+    detail.innerHTML = `Sign in with <strong>${escapeHtml(ALLOWED_EMAIL)}</strong> to sync your pools, expenses, catalog rates, recipes, orders, and P&amp;L across devices automatically. Receipt photos stay local on the device that snapped them.`;
+  }
+
+  if (error) {
+    errBox.textContent = error;
+    errBox.classList.remove('hidden');
+  } else {
+    errBox.classList.add('hidden');
+    errBox.textContent = '';
+  }
+}
+
 function setupNetworkIndicator() {
   const pill = document.getElementById('networkStatus');
   const update = () => {
     const online = navigator.onLine;
     pill.textContent = online ? 'Offline Ready' : 'Offline Mode';
     pill.classList.toggle('offline', !online);
+    if (online && app.cloudSync) {
+      app.cloudSync.initIfEnabled();
+      if (app.cloudSync.user) app.cloudSync.pushNow(app.state).catch(() => {});
+    }
   };
   window.addEventListener('online', update);
   window.addEventListener('offline', update);
@@ -2369,9 +1965,11 @@ function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   window.addEventListener('load', () => {
     navigator.serviceWorker
-      .register('./sw.js', { scope: './' })
+      .register('./sw.js', { scope: './', updateViaCache: 'none' })
       .then((reg) => {
-        if (reg.waiting) showUpdatePrompt(reg.waiting);
+        // Actively check for a newer version on load (important for mobile PWAs)
+        reg.update().catch(() => {});
+        if (reg.waiting && navigator.serviceWorker.controller) showUpdatePrompt(reg.waiting);
         reg.addEventListener('updatefound', () => {
           const newWorker = reg.installing;
           if (!newWorker) return;
@@ -2380,6 +1978,9 @@ function registerServiceWorker() {
               showUpdatePrompt(newWorker);
             }
           });
+        });
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') reg.update().catch(() => {});
         });
       })
       .catch(() => {
@@ -2447,6 +2048,26 @@ function wireEvents() {
     el.addEventListener(id === 'ledgerSearch' ? 'input' : 'change', renderLedger);
   });
 
+  // Excel / CSV Bulk Import actions
+  document.getElementById('excelFileInput').addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) handleExcelFileSelected(file);
+  });
+  document.getElementById('btnDownloadTemplate').addEventListener('click', () => {
+    const fn = downloadExpenseTemplateCSV();
+    showToast(`Downloaded template: ${fn}`);
+  });
+  document.getElementById('btnImpSelectAll').addEventListener('click', () => {
+    app.pendingImportRows.forEach((r) => { r.selected = true; });
+    renderExcelPreviewTable();
+  });
+  document.getElementById('btnImpSelectNone').addEventListener('click', () => {
+    app.pendingImportRows.forEach((r) => { r.selected = false; });
+    renderExcelPreviewTable();
+  });
+  document.getElementById('btnCommitExcelImport').addEventListener('click', handleCommitExcelImport);
+  document.getElementById('btnCancelExcelImport').addEventListener('click', clearExcelImport);
+
   // Expense form
   document.getElementById('btnTypeOpex').addEventListener('click', () => setExpenseType('opex'));
   document.getElementById('btnTypeCapex').addEventListener('click', () => setExpenseType('capex'));
@@ -2476,18 +2097,9 @@ function wireEvents() {
   document.getElementById('catalogSearch').addEventListener('input', renderCatalog);
   document.getElementById('catalogCategoryFilter').addEventListener('change', renderCatalog);
   document.getElementById('btnAddManualCatalogItem').addEventListener('click', () => openCatalogOverrideModal(null));
-  document.getElementById('btnSyncAllFromCatalog').addEventListener('click', syncAllProductsGlobal);
   document.getElementById('btnExportCatalogCsv').addEventListener('click', () => {
     exportCatalogCSV(getCatalog());
     showToast('Price Catalog CSV exported.');
-  });
-
-  // Costing tab header actions
-  document.getElementById('btnNewProduct').addEventListener('click', createNewProduct);
-  document.getElementById('btnSyncGlobalRates').addEventListener('click', syncAllProductsGlobal);
-  document.getElementById('btnExportProductsCsv').addEventListener('click', () => {
-    exportProductsCSV(app.state.products, computeProductCosting);
-    showToast('Product Costing CSV exported.');
   });
 
   // Orders tab actions
@@ -2506,16 +2118,6 @@ function wireEvents() {
   document.getElementById('btnExportOrdersCsv2').addEventListener('click', () => {
     exportOrdersCSV(app.state.orders || []);
     showToast('Orders CSV exported.');
-  });
-  document.getElementById('ordItemSummary').addEventListener('change', (e) => {
-    if (document.getElementById('ordAmount').value) return;
-    const match = app.state.products.find((p) => p.name.toLowerCase() === e.target.value.trim().toLowerCase());
-    if (match) {
-      const c = computeProductCosting(match);
-      if (c.finalSellingPrice > 0) {
-        document.getElementById('ordAmount').value = c.finalSellingPrice.toFixed(2);
-      }
-    }
   });
 
   // P&L tab actions
@@ -2537,6 +2139,36 @@ function wireEvents() {
   };
   document.getElementById('btnExportPnLCsv').addEventListener('click', handleExportPnL);
   document.getElementById('btnExportPnLCsv2').addEventListener('click', handleExportPnL);
+
+  // Cloud Sync controls
+  document.getElementById('cloudSyncHeaderPill').addEventListener('click', () => {
+    switchTab('backup');
+    document.getElementById('cloudSyncCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  document.getElementById('btnCloudSignIn').addEventListener('click', async () => {
+    try {
+      await app.cloudSync.signIn();
+    } catch (err) {
+      showToast(err.message || 'Sign-in failed.', 'error');
+    }
+  });
+  document.getElementById('btnCloudSyncNow').addEventListener('click', async () => {
+    const ok = await app.cloudSync.pushNow(app.state);
+    if (ok) showToast('Synced with Firebase Cloud.');
+  });
+  document.getElementById('btnCloudSignOut').addEventListener('click', async () => {
+    await app.cloudSync.signOut();
+    showToast('Signed out. App continues working locally offline.');
+  });
+  document.getElementById('btnCopyRules').addEventListener('click', async () => {
+    const text = document.getElementById('firestoreRulesCode').textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Firestore security rules copied!');
+    } catch {
+      showToast('Select and copy the rules box manually.', 'error');
+    }
+  });
 
   // Backup & Pools tab
   document.getElementById('btnAddPoolInSettings').addEventListener('click', () => openPoolModal(null));
@@ -2577,10 +2209,6 @@ function wireEvents() {
     exportCatalogCSV(getCatalog());
     showToast('Price Catalog CSV exported.');
   });
-  document.getElementById('btnExportProductsCsv2').addEventListener('click', () => {
-    exportProductsCSV(app.state.products, computeProductCosting);
-    showToast('Product Costing CSV exported.');
-  });
 
   document.getElementById('btnClearWorkspace').addEventListener('click', confirmResetWorkspace);
 }
@@ -2588,7 +2216,17 @@ function wireEvents() {
 async function init() {
   const { state, meta } = await loadAppState();
   app.state = state;
-  app.activeProductId = state.products[0]?.id || null;
+
+  app.cloudSync = new CloudSyncManager({
+    getState: () => app.state,
+    onRemoteState: async (remoteState, notice) => {
+      app.state = remoteState;
+      await saveAppState(app.state);
+      refreshAllViews();
+      if (notice) showToast(notice);
+    },
+    onStatusChange: updateCloudSyncUI
+  });
 
   wireEvents();
   setupNetworkIndicator();
@@ -2598,6 +2236,9 @@ async function init() {
   populateExpenseDropdowns();
   resetExpenseForm();
   renderDashboard();
+
+  // Reconnect Cloud Sync silently only if user previously opted in & online
+  app.cloudSync.initIfEnabled();
 
   if (meta.migrated) {
     showToast(`Data migrated safely from schema v${meta.fromVersion} to v${state.schemaVersion}.`);

@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Thoma BLOOMS — Budget &amp; Product Costing (₹)</title>
   <meta name="description" content="Offline-first CapEx/OpEx budget manager and BOM-based product costing PWA in INR (₹) for Thoma BLOOMS flowers and gifting solutions." />
-  <meta name="theme-color" content="#2F4F3E" />
+  <meta name="theme-color" content="#1C1C17" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Thoma BLOOMS" />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/logo-round.png" />
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -26,18 +26,17 @@
   <header class="app-header">
     <div class="header-inner">
       <a href="./" class="brand-lockup" aria-label="Thoma BLOOMS Home">
-        <img src="./assets/icon.svg" alt="Thoma BLOOMS emblem" class="brand-mark" width="40" height="40" />
+        <img src="./assets/logo-round.png" alt="Thoma BLOOMS logo" class="brand-mark" width="46" height="46" />
         <div class="brand-text">
           <span class="brand-thoma">THOMA</span>
           <span class="brand-blooms">BLOOMS</span>
-          <span class="brand-sub">Flowers &amp; Gifting · Budget &amp; Costing</span>
+          <span class="brand-sub">Handcrafted Florals &amp; Gifts</span>
         </div>
       </a>
 
       <nav class="desktop-nav" aria-label="Primary Navigation">
         <button class="nav-btn active" data-tab="dashboard" type="button">Dashboard</button>
         <button class="nav-btn" data-tab="expenses" type="button">Expenses</button>
-        <button class="nav-btn" data-tab="costing" type="button">Product Costing</button>
         <button class="nav-btn" data-tab="orders" type="button">Orders</button>
         <button class="nav-btn" data-tab="pnl" type="button">P&amp;L</button>
         <button class="nav-btn" data-tab="backup" type="button">Pools &amp; Backup</button>
@@ -45,6 +44,7 @@
 
       <div class="header-actions">
         <button id="btnInstallPwa" class="btn btn-sm btn-soft hidden" type="button">Install App</button>
+        <button id="cloudSyncHeaderPill" class="status-pill cloud-pill" type="button" title="Configure Mobile &amp; Desktop Cloud Sync">Local Only</button>
         <span id="networkStatus" class="status-pill" title="Works offline with local IndexedDB storage">Offline Ready</span>
       </div>
     </div>
@@ -128,6 +128,59 @@
             <div class="seg-toggle" role="radiogroup" aria-label="Expense type">
               <button class="seg-btn active opex-active" id="btnTypeOpex" type="button">OpEx (Consumables)</button>
               <button class="seg-btn" id="btnTypeCapex" type="button">CapEx (Assets)</button>
+            </div>
+          </div>
+
+          <!-- Bulk Excel / CSV Expense Import Panel -->
+          <div class="receipt-panel" id="excelImportPanel">
+            <div class="receipt-head">
+              <div>
+                <strong>Import from Excel / CSV</strong>
+                <div class="field-hint">Upload your sheet (<code>.xlsx</code>, <code>.xls</code>, or <code>.csv</code>) with columns like <strong>Date | Item | Quantity | Per pack cost | Amount</strong>. Review &amp; edit rows before saving.</div>
+              </div>
+              <div class="btn-row">
+                <label class="btn btn-sm btn-primary" for="excelFileInput" style="cursor:pointer;">Upload Excel / CSV</label>
+                <input id="excelFileInput" type="file" accept=".xlsx,.xls,.csv,.tsv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" class="hidden" />
+                <button id="btnDownloadTemplate" class="btn btn-sm btn-outline" type="button">Download Template</button>
+              </div>
+            </div>
+
+            <div id="excelImportError" class="alert-banner warning hidden" style="margin-top:10px;margin-bottom:0;font-size:12.5px;"></div>
+
+            <div id="excelImportPreviewArea" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
+              <div class="form-grid cols-3" style="margin-bottom:10px;">
+                <div class="field">
+                  <label for="impPool">Target Budget Pool *</label>
+                  <select id="impPool"></select>
+                </div>
+                <div class="field">
+                  <label for="impDate">Default Date</label>
+                  <input id="impDate" type="date" />
+                </div>
+                <div class="field">
+                  <label for="impPaymentMode">Default Payment Mode</label>
+                  <select id="impPaymentMode"></select>
+                </div>
+                <div class="field full">
+                  <label for="impVendor">Default Vendor / Market (optional)</label>
+                  <input id="impVendor" type="text" placeholder="e.g., KR Flower Market / Wholesale Supplier" />
+                </div>
+              </div>
+
+              <div class="card-header" style="margin-bottom:8px;">
+                <div id="excelImportSummary" class="meta-note"></div>
+                <div class="btn-row">
+                  <button id="btnImpSelectAll" class="btn btn-sm btn-outline" type="button">Select All</button>
+                  <button id="btnImpSelectNone" class="btn btn-sm btn-outline" type="button">Deselect All</button>
+                </div>
+              </div>
+
+              <div class="table-wrap" id="excelPreviewTableWrap" style="max-height:360px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:var(--surface);"></div>
+
+              <div class="btn-row" style="margin-top:12px;">
+                <button id="btnCommitExcelImport" class="btn btn-primary" type="button">Import Selected Expenses</button>
+                <button id="btnCancelExcelImport" class="btn btn-outline" type="button">Cancel</button>
+              </div>
             </div>
           </div>
 
@@ -223,16 +276,15 @@
           <div class="card-header">
             <div>
               <h2 class="card-title">Item Price Catalog (Master Rate Table)</h2>
-              <p class="card-subtitle">Derived from logged OpEx entries. Choose Latest, Weighted Avg, or a Manual Override rate to carry forward into Product Costing.</p>
+              <p class="card-subtitle">Derived from logged OpEx entries. Choose Latest, Weighted Avg, or a Manual Override rate.</p>
             </div>
             <div class="btn-row">
               <button id="btnAddManualCatalogItem" class="btn btn-sm btn-soft" type="button">+ Add Rate Item</button>
-              <button id="btnSyncAllFromCatalog" class="btn btn-sm btn-primary" type="button">Sync All Recipes</button>
               <button id="btnExportCatalogCsv" class="btn btn-sm btn-outline" type="button">Export CSV</button>
             </div>
           </div>
 
-          <div class="filter-bar" style="grid-template-columns: 1.5fr 1fr;">
+          <div class="filter-bar filter-bar-2col">
             <input id="catalogSearch" type="search" placeholder="Search material name, vendor, or category..." aria-label="Search price catalog" />
             <select id="catalogCategoryFilter" aria-label="Filter catalog by category">
               <option value="all">All Categories</option>
@@ -244,38 +296,7 @@
       </div>
     </section>
 
-    <!-- TAB 3: PRODUCT COSTING (BOM -> COGS -> Selling Price) -->
-    <section id="tab-costing" class="tab-panel" aria-label="Product Costing">
-      <div class="section-head">
-        <div>
-          <h1>Product Costing</h1>
-          <p>Build floral bouquets &amp; gift hampers from your OpEx Price Catalog to calculate COGS, Margin, Markup, and Selling Price (₹).</p>
-        </div>
-        <div class="btn-row">
-          <button id="btnNewProduct" class="btn btn-primary" type="button">+ New Recipe</button>
-          <button id="btnSyncGlobalRates" class="btn btn-soft" type="button">Sync Latest OpEx (All)</button>
-          <button id="btnExportProductsCsv" class="btn btn-outline" type="button">Export CSV</button>
-        </div>
-      </div>
-
-      <div class="costing-layout">
-        <!-- Left Sidebar: Saved Recipes -->
-        <aside class="card">
-          <div class="card-header" style="margin-bottom: 10px;">
-            <div>
-              <h2 class="card-title" style="font-size:17px;">Saved SKUs / Recipes</h2>
-              <p class="card-subtitle" id="recipeCountLabel">0 recipes</p>
-            </div>
-          </div>
-          <div id="recipeList" class="recipe-list"></div>
-        </aside>
-
-        <!-- Right Workspace: Active Recipe Builder & Live Pricing -->
-        <div id="productEditorContainer"></div>
-      </div>
-    </section>
-
-    <!-- TAB 4: ORDERS -->
+    <!-- TAB 3: ORDERS -->
     <section id="tab-orders" class="tab-panel" aria-label="Customer Orders">
       <div class="section-head">
         <div>
@@ -328,8 +349,7 @@
 
             <div class="field">
               <label for="ordItemSummary">Item / Bouquet (optional)</label>
-              <input id="ordItemSummary" type="text" list="orderProductSuggestions" placeholder="e.g., Rose Bouquet / Gift Box" />
-              <datalist id="orderProductSuggestions"></datalist>
+              <input id="ordItemSummary" type="text" placeholder="e.g., Rose Bouquet / Gift Box" />
             </div>
 
             <div class="field">
@@ -387,7 +407,7 @@
           </div>
         </div>
 
-        <div class="filter-bar" style="grid-template-columns: 1.6fr 1fr;">
+        <div class="filter-bar filter-bar-2col">
           <input id="orderSearch" type="search" placeholder="Search Order ID, customer name, number, location..." aria-label="Search orders" />
           <select id="orderFilterStatus" aria-label="Filter orders by status">
             <option value="all">All Statuses</option>
@@ -484,8 +504,48 @@
       <div class="section-head">
         <div>
           <h1>Pools, Data &amp; Settings</h1>
-          <p>Manage custom budget pools, one-click JSON backup/restore, CSV exports, and local storage health.</p>
+          <p>Sync live across Mobile &amp; Desktop, manage custom pools, back up JSON/CSV, and check local storage.</p>
         </div>
+      </div>
+
+      <!-- Cloud Sync (Firebase Firestore — Optional, Free Spark Plan) -->
+      <div class="card" id="cloudSyncCard" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Cloud Sync (Mobile ↔ Desktop)</h2>
+            <p class="card-subtitle">Real-time sync via Firebase Firestore (free Spark plan, never pauses). Offline IndexedDB stays primary.</p>
+          </div>
+          <span id="cloudSyncBadge" class="badge badge-neutral">Local Only</span>
+        </div>
+
+        <p id="cloudSyncDetail" class="meta-note" style="margin-bottom:12px;">
+          Sign in with <strong>harish.foviz@gmail.com</strong> to sync your pools, expenses, catalog rates, recipes, orders, and P&amp;L across devices automatically. Receipt photos stay local on the device that snapped them.
+        </p>
+
+        <div id="cloudSyncError" class="alert-banner warning hidden" style="margin-bottom:12px;font-size:12.5px;"></div>
+
+        <div class="btn-row">
+          <button id="btnCloudSignIn" class="btn btn-primary" type="button">Sign in with Google</button>
+          <button id="btnCloudSyncNow" class="btn btn-soft hidden" type="button">Sync Now</button>
+          <button id="btnCloudSignOut" class="btn btn-outline hidden" type="button">Sign Out</button>
+        </div>
+
+        <details style="margin-top:14px;">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--sage-dark);">One-time setup: Firestore Security Rules (paste in Firebase Console)</summary>
+          <p class="field-hint" style="margin:6px 0;">Go to <strong>Firebase Console → Firestore Database → Rules</strong>, replace the contents with this, and click <strong>Publish</strong> so only your Gmail can access your data:</p>
+          <pre id="firestoreRulesCode" class="rules-box">rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /workspaces/{userId} {
+      allow read, write: if request.auth != null
+        &amp;&amp; request.auth.uid == userId
+        &amp;&amp; request.auth.token.email == 'harish.foviz@gmail.com'
+        &amp;&amp; request.auth.token.email_verified == true;
+    }
+  }
+}</pre>
+          <button id="btnCopyRules" class="btn btn-sm btn-outline" type="button" style="margin-top:6px;">Copy Rules</button>
+        </details>
       </div>
 
       <!-- Budget Pools Manager -->
@@ -522,7 +582,6 @@
           <div class="btn-row">
             <button id="btnExportLedgerCsv" class="btn btn-soft" type="button">Ledger CSV</button>
             <button id="btnExportCatalogCsv2" class="btn btn-soft" type="button">Price Catalog CSV</button>
-            <button id="btnExportProductsCsv2" class="btn btn-soft" type="button">Product Costing CSV</button>
             <button id="btnExportOrdersCsv2" class="btn btn-soft" type="button">Orders CSV</button>
             <button id="btnExportPnLCsv2" class="btn btn-soft" type="button">P&amp;L CSV</button>
           </div>
@@ -542,13 +601,13 @@
         <div class="divider"></div>
 
         <div>
-          <strong style="font-size:13px;color:var(--sage-dark);">Thoma BLOOMS — Brand Color System</strong>
+          <strong style="font-size:13px;color:var(--sage-dark);">Thoma BLOOMS — Brand Color System (Synced to Logo)</strong>
           <div class="swatch-row">
-            <div class="swatch"><span class="swatch-box" style="background:#2F4F3E;"></span><span>Botanical Sage <code>#2F4F3E</code></span></div>
-            <div class="swatch"><span class="swatch-box" style="background:#C46D5E;"></span><span>Terracotta Peony <code>#C46D5E</code></span></div>
-            <div class="swatch"><span class="swatch-box" style="background:#C8933B;"></span><span>Marigold Brass <code>#C8933B</code></span></div>
-            <div class="swatch"><span class="swatch-box" style="background:#FAF6F1;"></span><span>Warm Ivory <code>#FAF6F1</code></span></div>
-            <div class="swatch"><span class="swatch-box" style="background:#A83B40;"></span><span>Velvet Crimson <code>#A83B40</code></span></div>
+            <div class="swatch"><span class="swatch-box" style="background:#1A1A15;"></span><span>Botanical Ink <code>#1A1A15</code></span></div>
+            <div class="swatch"><span class="swatch-box" style="background:#7D7265;"></span><span>Warm Stone <code>#7D7265</code></span></div>
+            <div class="swatch"><span class="swatch-box" style="background:#A47B34;"></span><span>Antique Brass <code>#A47B34</code></span></div>
+            <div class="swatch"><span class="swatch-box" style="background:#FAF7F2;"></span><span>Cotton Ivory <code>#FAF7F2</code></span></div>
+            <div class="swatch"><span class="swatch-box" style="background:#943B3F;"></span><span>Muted Burgundy <code>#943B3F</code></span></div>
           </div>
         </div>
 
@@ -562,7 +621,7 @@
   </main>
 
   <footer class="app-footer">
-    <strong>THOMA BLOOMS</strong> · Flowers &amp; Gifting Studio · 100% Offline-First Local Storage · INR (<code>en-IN</code>, ₹)
+    <strong>THOMA BLOOMS</strong> · Handcrafted Florals &amp; Gifts · Offline-First · INR (<code>en-IN</code>, ₹)
   </footer>
 
   <!-- Mobile Bottom Navigation -->
@@ -574,10 +633,6 @@
     <button class="nav-btn" data-tab="expenses" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="M17 7.5H9.5a3 3 0 0 0 0 6h5a3 3 0 0 1 0 6H6"/></svg>
       <span>Spend</span>
-    </button>
-    <button class="nav-btn" data-tab="costing" type="button">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c2 3 4 5.5 4 8a4 4 0 1 1-8 0c0-2.5 2-5 4-8Z"/><path d="M12 15v6"/><path d="M9 18c-2.5-1-4-3-4-5"/><path d="M15 18c2.5-1 4-3 4-5"/></svg>
-      <span>Cost</span>
     </button>
     <button class="nav-btn" data-tab="orders" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6"/><path d="M9 16h4"/></svg>

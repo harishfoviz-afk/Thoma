@@ -6,16 +6,16 @@ An offline-first, mobile-friendly **Progressive Web App (PWA)** built in INR (`�
 
 ## Brand Identity & Color System
 
-Tailored to **T H O M A BLOOMS**'s botanical flowers and gifting studio:
+Harmonized directly with the official **Thoma BLOOMS** (*Handcrafted Florals & Gifts*) logo:
 
 | Role | Color Name | Hex |
 | :--- | :--- | :--- |
-| Primary Brand / OpEx | Botanical Sage | `#2F4F3E` |
-| Floral Accent / CapEx | Terracotta Peony | `#C46D5E` |
-| Warning (70%) / Ribbon Brass | Marigold Brass | `#C8933B` |
-| Critical Alert (90%+) / Destructive | Velvet Crimson | `#A83B40` |
-| Background Canvas | Warm Ivory | `#FAF6F1` |
-| Soft Table / Chip Surface | Pressed Linen | `#F2EAE0` |
+| Primary Brand / Ink / OpEx | Botanical Ink | `#1A1A15` |
+| Secondary Accent / CapEx | Warm Stone | `#7D7265` |
+| Warning (70%) / In Progress | Antique Brass | `#A47B34` |
+| Critical Alert (90%+) / Destructive | Muted Burgundy | `#943B3F` |
+| Background Canvas | Cotton Ivory | `#FAF7F2` |
+| Soft Table / Chip Surface | Linen Cream | `#F2EDE4` |
 
 ---
 
@@ -30,26 +30,20 @@ Tailored to **T H O M A BLOOMS**'s botanical flowers and gifting studio:
    - Toggle cleanly between **OpEx (Consumables)** and **CapEx (Equipment, Tools, Asset Tag, Useful Life / Depreciation Note)**.
    - Unit-aware OpEx fields: Item Name (with smart autocomplete), Quantity, Per-Piece / Unit Size, Unit (`pcs`, `pack`, `roll`, `g`, `m`, `sheet`, `bundle`, `box`, `ml`), Total Amount (`₹`), Payment Mode (`UPI`, `Cash`, `Card`, `Bank Transfer`), Vendor, Date, and Pool.
    - Live auto-calculated **Effective Units**, **Cost per Pack**, and **Cost per Effective Unit (₹/unit)**.
+   - **Excel / CSV Bulk Import:** Upload `.xlsx`, `.xls`, or `.csv` spreadsheets (e.g., `S.No | Item | Quantity | Per pack cost | Amount`) to preview, auto-categorize (including Travel/Shipping → `Delivery & Logistics`), adjust Type (`OpEx`/`CapEx`), and import dozens of items in one click. CSV imports run 100% offline; `.xlsx`/`.xls` loads SheetJS lazily when needed.
    - **Item Price Catalog / Master Rate Table** automatically derived from OpEx purchases showing **Latest Rate**, **Weighted Average Rate**, **Manual Override**, purchase trends, and one-click rate-source selection.
 
-3. **Product Costing (BOM → COGS → Selling Price)**
-   - Build composite floral & gifting SKUs from scratch or duplicate saved recipes.
-   - Carry forward items directly from the OpEx Item Price Catalog or add ad-hoc lines, with per-product and global **Sync Latest OpEx** actions.
-   - Roll-up includes **Direct Materials (COGS)**, optional **Packaging / Labor / Overhead**, and **Total Cost of Goods**.
-   - Pricing calculator toggles **Gross Margin %** (on selling price) vs. **Markup on Cost %** and displays **both** effective percentages side by side so there is zero ambiguity.
-   - Supports **Delivery Fee (₹)** (either absorbed in selling price or charged separately), **Platform / Payment Fee %**, **Final Selling Price (₹)**, and **Net Profit (₹)**.
-   - Save, duplicate, delete recipes, and **Record Batch Production** (logs a pool deduction without distorting raw material unit rates).
-
-4. **Orders**
+3. **Orders**
    - Log customer orders with an auto-generated unique **Order ID** (`TB-ORD-0001`, editable with uniqueness check), **Customer Name**, **Customer Number** (tap-to-call `tel:` link), **Customer Location / Delivery Address**, **Status** (`Open`, `In Progress`, `Closed`), and optional **Efforts Cost (`₹`)** & **Shipping Cost (`₹`)**.
-   - Includes optional Item/Bouquet autofill from Product Costing recipes (auto-fills selling price), Order Value (`₹`), Order/Delivery Date, inline one-tap status changes, status KPI filters, and CSV export.
+   - Includes optional Item/Bouquet, Order Value (`₹`), Order/Delivery Date, inline one-tap status changes, status KPI filters, and CSV export.
 
-5. **P&L (Profit & Loss)**
+4. **P&L (Profit & Loss)**
    - Combines **Sales** (default: Closed orders only, with toggles for Closed + In Progress or All Orders) against **Raw Materials**, **Preparation / Efforts** (OpEx + per-order Efforts Cost), and **Shipping** (OpEx Delivery & Logistics + per-order Shipping Cost) to calculate **Operating Net Profit / (Loss)** and margin %.
    - Keeps **CapEx** cleanly below the line to report **Net Cash Flow after CapEx**.
    - Includes date range (`All Time`, `This Month`, `Last 30 Days`, `Custom`), pool filtering, Revenue vs. Cost bar chart, bucket breakdown, and CSV export.
 
-6. **Pools, Backup & Offline Reliability**
+5. **Pools, Backup, Cloud Sync & Offline Reliability**
+   - **Optional Real-Time Cloud Sync (Firebase Firestore Spark Plan):** Free tier with **no 7-day inactivity pause**, locked privately to your verified Google account via Firestore Security Rules (`js/cloud-sync.js`). Syncs pools, expenses, catalog rates, recipes, orders, and P&L across Mobile & Desktop in real time while keeping `IndexedDB` primary for offline use (receipt photos stay local on the device that captured them).
    - **Dual local persistence:** `IndexedDB` primary store with an automatic `localStorage` fallback mirror.
    - **Schema versioning & safe migrations** (`js/schema.js` → `migrateDatabase`) protect user data across app upgrades and imported backups.
    - One-click **JSON Backup & Restore** (with **Merge** or **Replace** preview) and **UTF-8 CSV exports** (with BOM for Excel `₹` display) for the Ledger, Price Catalog, and Product Costing tables.

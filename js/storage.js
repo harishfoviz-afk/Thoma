@@ -90,10 +90,33 @@ function readFromLocalStorage() {
 
 function writeToLocalStorage(state) {
   try {
-    localStorage.setItem(LS_MIRROR_KEY, JSON.stringify(state));
+    const full = JSON.stringify(state);
+    // Keep localStorage lean (~2.5 MB soft cap); full receipt images remain safely in IndexedDB.
+    if (full.length <= 2_500_000) {
+      localStorage.setItem(LS_MIRROR_KEY, full);
+      return true;
+    }
+    const lite = {
+      ...state,
+      transactions: (state.transactions || []).map((t) =>
+        t.receiptImage ? { ...t, receiptImage: '', receiptTrimmedInMirror: true } : t
+      )
+    };
+    localStorage.setItem(LS_MIRROR_KEY, JSON.stringify(lite));
     return true;
   } catch {
-    return false;
+    try {
+      const lite = {
+        ...state,
+        transactions: (state.transactions || []).map((t) =>
+          t.receiptImage ? { ...t, receiptImage: '', receiptTrimmedInMirror: true } : t
+        )
+      };
+      localStorage.setItem(LS_MIRROR_KEY, JSON.stringify(lite));
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

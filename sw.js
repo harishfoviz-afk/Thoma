@@ -1,12 +1,13 @@
 /* Thoma BLOOMS — Offline-First Service Worker (cache-first app shell) */
-const CACHE_NAME = 'thoma-blooms-v1.0.3';
+const CACHE_NAME = 'thoma-blooms-v1.2.2';
 
 const APP_SHELL_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
-  './assets/icon.svg',
+  './assets/logo.png',
+  './assets/logo-round.png',
   './assets/apple-touch-icon.png',
   './assets/icon-192.png',
   './assets/icon-512.png',
@@ -18,6 +19,8 @@ const APP_SHELL_ASSETS = [
   './js/calculations.js',
   './js/orders.js',
   './js/pnl.js',
+  './js/excel-import.js',
+  './js/cloud-sync.js',
   './js/charts.js',
   './js/app.js'
 ];
